@@ -2,15 +2,17 @@
 
 Todo dia: busca uma notícia real sobre pombos (ou, de vez em quando, inventa uma
 novidade), gera o texto com Groq, gera a imagem com Cloudflare FLUX e posta no
-Discord via webhook.
+Discord via webhook, no formato "POMBO NOVIDADE DE HOJE".
 """
 import base64
+import html
 import json
 import os
 import random
 import re
 import sys
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -33,6 +35,19 @@ FLUX_URL = (
     "/ai/run/@cf/black-forest-labs/flux-1-schnell"
 )
 
+# Estilo fixo das imagens: o mascote coroado de óculos pixelados num cenário roxo.
+ESTILO_IMAGEM = (
+    "vibrant kawaii meme-poster illustration, magical purple twilight forest "
+    "background with sparkles, bokeh and floating hearts, glowing purple "
+    "outlines, glossy iridescent purple and teal feathers, the main pigeon "
+    "wears a small golden crown and black pixelated deal-with-it sunglasses, "
+    "cute, highly detailed, square composition, no text, no letters, no words. "
+    "Scene: "
+)
+
+# Limites de tamanho (o Discord aceita até 2000 caracteres por mensagem).
+LIMITES = {"nivel": 40, "sabia": 230, "detalhe": 480, "extra": 260, "conclusao": 220}
+
 
 def buscar_noticia():
     """Devolve {'titulo', 'link'} de uma notícia real sobre pombos, ou None."""
@@ -52,28 +67,60 @@ def buscar_noticia():
         return None
 
 
-def gerar_post(noticia):
-    """Pede ao Groq o texto do post e o prompt da imagem."""
-    if noticia:
-        base = (
-            "Escreva o post com base APENAS nesta manchete real, sem inventar "
-            f"detalhes além dela: {noticia['titulo']}"
+def ler_artigo(link):
+    """Tenta ler um trecho da matéria. Se não der, devolve '' (usa só a manchete)."""
+    try:
+        r = requests.get(
+            link, timeout=15, headers={"User-Agent": "Mozilla/5.0 (CAPRI pombo bot)"}
         )
+        if r.status_code != 200 or "news.google.com" in r.url:
+            return ""
+        paragrafos = re.findall(r"<p[^>]*>(.*?)</p>", r.text, re.S | re.I)
+        texto = " ".join(
+            html.unescape(re.sub(r"<[^>]+>", "", p)).strip() for p in paragrafos
+        )
+        texto = re.sub(r"\s+", " ", texto).strip()
+        return texto[:3000] if len(texto) > 400 else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def gerar_post(noticia):
+    """Pede ao Groq os campos do post e a cena da imagem."""
+    if noticia:
+        trecho = ler_artigo(noticia["link"])
+        base = (
+            "Escreva o post com base APENAS nestas informações reais. Não "
+            "invente nomes, datas, revistas, números ou detalhes que não "
+            f"estejam aqui.\nManchete: {noticia['titulo']}"
+        )
+        if trecho:
+            base += f"\nTrecho da matéria: {trecho}"
     else:
         base = (
             "Invente uma curiosidade ou novidade engraçada e inofensiva sobre "
-            "pombos. No final do texto, acrescente: (novidade 100% inventada "
-            "pela CAPRI 🕊️)"
+            "pombos. Não cite estudos, revistas ou números reais."
         )
 
     sistema = (
-        "Você é a CAPRI, uma IA que adora pombos e posta uma novidade diária "
-        "num servidor de Discord. Responda SOMENTE com um JSON válido, sem "
-        "markdown, com as chaves: "
-        '"texto" (português do Brasil, 2 a 4 frases, humor leve, no máximo '
-        '600 caracteres, começando com um emoji de pombo) e '
-        '"prompt_imagem" (em inglês, descreva uma foto realista e simpática '
-        "de um pombo relacionada à novidade, sem texto na imagem)."
+        "Você é a CAPRI, uma IA divertida que adora pombos e posta a "
+        '"Pombo Novidade de Hoje" num servidor de Discord. Responda SOMENTE '
+        "com um JSON válido, sem markdown, em português do Brasil, com as "
+        "chaves:\n"
+        '"nivel": tema curto em MAIÚSCULAS, 2 a 3 palavras (ex.: '
+        '"COMUNICAÇÃO TÁTICA", "ENGENHARIA URBANA");\n'
+        '"sabia": a curiosidade principal em 1 frase empolgada, terminando '
+        'com "!" (ex.: "Pombos conseguem avisar seus companheiros sobre um '
+        'predador simplesmente olhando na direção dele!");\n'
+        '"detalhe": 1 a 2 frases com o contexto (quem, onde, quando), só com '
+        "fatos fornecidos;\n"
+        '"extra": 1 frase começando com "E tem mais:" com um dado '
+        "adicional, ou \"\" se não houver dado extra nos fatos fornecidos;\n"
+        '"conclusao": 1 frase de humor, comparando o pombo a algo do '
+        'cotidiano (ex.: "o pombo tem um grupo de WhatsApp, só que a '
+        'comunicação é por olhares.");\n'
+        '"prompt_imagem": em inglês, descreva só a CENA com pombos que '
+        "ilustra a novidade (sem texto na imagem, sem pessoas reais)."
     )
 
     for _ in range(3):
@@ -87,7 +134,7 @@ def gerar_post(noticia):
                     {"role": "user", "content": base},
                 ],
                 "reasoning_effort": "low",
-                "max_completion_tokens": 1500,
+                "max_completion_tokens": 2000,
             },
             timeout=60,
         )
@@ -98,19 +145,53 @@ def gerar_post(noticia):
             continue
         try:
             dados = json.loads(m.group(0))
-            if dados.get("texto") and dados.get("prompt_imagem"):
-                return dados["texto"].strip(), dados["prompt_imagem"].strip()
         except json.JSONDecodeError:
             continue
+        obrigatorios = ("nivel", "sabia", "detalhe", "conclusao", "prompt_imagem")
+        if all(str(dados.get(k, "")).strip() for k in obrigatorios):
+            return {k: str(v).strip() for k, v in dados.items()}
     raise RuntimeError("O Groq não devolveu um JSON válido após 3 tentativas.")
 
 
-def gerar_imagem(prompt):
+def cortar(texto, limite):
+    """Corta no limite, sem quebrar palavra no meio."""
+    texto = " ".join(texto.split())
+    if len(texto) <= limite:
+        return texto
+    return texto[:limite].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def montar_mensagem(dados, noticia, hoje=None):
+    """Monta o post no formato 'POMBO NOVIDADE DE HOJE'."""
+    hoje = hoje or datetime.now(timezone(timedelta(hours=-3)))
+    d = {k: cortar(dados.get(k, ""), LIMITES[k]) for k in LIMITES}
+
+    linhas = [
+        f"🚨🕊️ **POMBO NOVIDADE DE HOJE — {hoje.strftime('%d/%m')}!**",
+        f"**POMBONÍVEL: {d['nivel'].upper()}**",
+        "👀 **VOCÊ SABIA?**",
+        "",
+        d["sabia"],
+        "",
+        d["detalhe"],
+    ]
+    if d["extra"]:
+        linhas += ["", d["extra"]]
+    linhas += ["", f"**Conclusão:** {d['conclusao']} 😭"]
+    if not noticia:
+        linhas += ["", "_(novidade 100% inventada pela CAPRI 🕊️)_"]
+    linhas += ["", "🕊️ **POMBO É UNIÃO. POMBO É VIDA.** 💜"]
+    if noticia:
+        linhas += ["", f"📰 Fonte: {cortar(noticia['titulo'], 200)}", f"<{noticia['link']}>"]
+    return "\n".join(linhas)[:1990]
+
+
+def gerar_imagem(cena):
     """Gera a imagem com FLUX.1-schnell e devolve os bytes."""
     r = requests.post(
         FLUX_URL,
         headers={"Authorization": f"Bearer {CF_TOKEN}"},
-        json={"prompt": prompt, "steps": 4},
+        json={"prompt": ESTILO_IMAGEM + cena, "steps": 4},
         timeout=120,
     )
     r.raise_for_status()
@@ -119,7 +200,7 @@ def gerar_imagem(prompt):
 
 def postar(texto, imagem):
     """Envia texto (e imagem, se houver) ao canal via webhook."""
-    payload = {"content": texto[:1900]}
+    payload = {"content": texto}
     if imagem:
         r = requests.post(
             WEBHOOK,
@@ -134,12 +215,11 @@ def postar(texto, imagem):
 
 def main():
     noticia = None if random.random() < CHANCE_INVENTAR else buscar_noticia()
-    texto, prompt_imagem = gerar_post(noticia)
-    if noticia:
-        texto += f"\n\n📰 Fonte: {noticia['titulo']}\n<{noticia['link']}>"
+    dados = gerar_post(noticia)
+    texto = montar_mensagem(dados, noticia)
 
     try:
-        imagem = gerar_imagem(prompt_imagem)
+        imagem = gerar_imagem(dados["prompt_imagem"])
     except Exception as e:  # noqa: BLE001
         print(f"Aviso: imagem falhou ({e}). Postando só o texto.")
         imagem = None
