@@ -45,6 +45,12 @@ ESTILO_IMAGEM = (
     "Scene: "
 )
 
+# Manchetes com esses assuntos são ignoradas (o canal é de pombo feliz).
+EVITAR = (
+    r"carne|abat|envenen|card[aá]pio|receita|churrasc|culin|restaurante|"
+    r"mortos?\b|morte|matam|matou|mata\b|crueldade|maus-tratos|tiro|ca[cç]a\b"
+)
+
 # Limites de tamanho (o Discord aceita até 2000 caracteres por mensagem).
 LIMITES = {"nivel": 40, "sabia": 230, "detalhe": 480, "extra": 260, "conclusao": 220}
 
@@ -59,7 +65,12 @@ def buscar_noticia():
         for item in itens[:15]:
             titulo = (item.findtext("title") or "").strip()
             link = (item.findtext("link") or "").strip()
-            if titulo and link and re.search(r"\bpombos?\b", titulo, re.I):
+            if (
+                titulo
+                and link
+                and re.search(r"\bpombos?\b", titulo, re.I)
+                and not re.search(EVITAR, titulo, re.I)
+            ):
                 candidatas.append({"titulo": titulo, "link": link})
         return random.choice(candidatas) if candidatas else None
     except Exception as e:  # noqa: BLE001
@@ -182,7 +193,8 @@ def montar_mensagem(dados, noticia, hoje=None):
         linhas += ["", "_(novidade 100% inventada pela CAPRI 🕊️)_"]
     linhas += ["", "🕊️ **POMBO É UNIÃO. POMBO É VIDA.** 💜"]
     if noticia:
-        linhas += ["", f"📰 Fonte: {cortar(noticia['titulo'], 200)}", f"<{noticia['link']}>"]
+        titulo = cortar(noticia["titulo"], 200).replace("[", "(").replace("]", ")")
+        linhas += ["", f"📰 Fonte: [{titulo}](<{noticia['link']}>)"]
     return "\n".join(linhas)[:1990]
 
 
