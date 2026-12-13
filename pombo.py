@@ -11,6 +11,7 @@ import os
 import random
 import re
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
@@ -55,8 +56,52 @@ EVITAR = (
 LIMITES = {"nivel": 40, "sabia": 230, "detalhe": 480, "extra": 260, "conclusao": 220}
 
 
-def buscar_noticia():
-    """Devolve {'titulo', 'link'} de uma notícia real sobre pombos, ou None."""
+# Histórico de tudo que já foi postado (o workflow salva este arquivo no repositório).
+HISTORICO_ARQ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "historico.json")
+SIMILARIDADE_MAX = 0.6  # manchetes parecidas demais com uma já postada são puladas
+
+
+def carregar_historico():
+    try:
+        with open(HISTORICO_ARQ, encoding="utf-8") as f:
+            dados = json.load(f)
+        return dados if isinstance(dados, list) else []
+    except FileNotFoundError:
+        return []
+    except json.JSONDecodeError as e:
+        # Melhor parar do que ignorar o histórico e repetir posts.
+        raise RuntimeError(f"historico.json está corrompido: {e}") from e
+
+
+def salvar_historico(historico):
+    with open(HISTORICO_ARQ, "w", encoding="utf-8") as f:
+        json.dump(historico, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
+def _palavras(titulo):
+    """Palavras 'comparáveis' da manchete (sem acento, sem o nome do veículo)."""
+    titulo = re.sub(r"\s[-–|]\s[^-–|]+$", "", titulo)  # tira ' - Veículo' do final
+    titulo = unicodedata.normalize("NFKD", titulo.lower())
+    titulo = "".join(c for c in titulo if not unicodedata.combining(c))
+    return {p for p in re.findall(r"[a-z0-9]+", titulo) if len(p) > 2}
+
+
+def ja_postada(titulo, link, historico):
+    """True se o link, o título ou uma manchete muito parecida já foi postada."""
+    novas = _palavras(titulo)
+    for h in historico:
+        if link and h.get("link") == link:
+            return True
+        antigas = _palavras(h.get("titulo", ""))
+        if novas and antigas:
+            if len(novas & antigas) / len(novas | antigas) >= SIMILARIDADE_MAX:
+                return True
+    return False
+
+
+def buscar_noticia(historico):
+    """Devolve {'titulo', 'link'} de uma notícia real e inédita, ou None."""
     try:
         r = requests.get(RSS_URL, timeout=30)
         r.raise_for_status()
@@ -70,6 +115,7 @@ def buscar_noticia():
                 and link
                 and re.search(r"\bpombos?\b", titulo, re.I)
                 and not re.search(EVITAR, titulo, re.I)
+                and not ja_postada(titulo, link, historico)
             ):
                 candidatas.append({"titulo": titulo, "link": link})
         return random.choice(candidatas) if candidatas else None
@@ -96,7 +142,7 @@ def ler_artigo(link):
         return ""
 
 
-def gerar_post(noticia):
+def gerar_post(noticia, historico):
     """Pede ao Groq os campos do post e a cena da imagem."""
     if noticia:
         trecho = ler_artigo(noticia["link"])
@@ -112,6 +158,12 @@ def gerar_post(noticia):
             "Invente uma curiosidade ou novidade engraçada e inofensiva sobre "
             "pombos. Não cite estudos, revistas ou números reais."
         )
+        recentes = [h["sabia"] for h in historico if h.get("sabia")][-40:]
+        if recentes:
+            base += (
+                "\nJá postamos estes temas, escolha um assunto DIFERENTE de todos:\n- "
+                + "\n- ".join(recentes)
+            )
 
     sistema = (
         "Você é a CAPRI, uma IA divertida que adora pombos e posta a "
@@ -226,8 +278,9 @@ def postar(texto, imagem):
 
 
 def main():
-    noticia = None if random.random() < CHANCE_INVENTAR else buscar_noticia()
-    dados = gerar_post(noticia)
+    historico = carregar_historico()
+    noticia = None if random.random() < CHANCE_INVENTAR else buscar_noticia(historico)
+    dados = gerar_post(noticia, historico)
     texto = montar_mensagem(dados, noticia)
 
     try:
@@ -238,6 +291,18 @@ def main():
 
     postar(texto, imagem)
     print("Pombo entregue! 🕊️")
+
+    # Só registra depois de postar com sucesso.
+    historico.append(
+        {
+            "data": datetime.now(timezone(timedelta(hours=-3))).strftime("%Y-%m-%d"),
+            "tipo": "noticia" if noticia else "inventada",
+            "titulo": noticia["titulo"] if noticia else "",
+            "link": noticia["link"] if noticia else "",
+            "sabia": dados["sabia"],
+        }
+    )
+    salvar_historico(historico)
 
 
 if __name__ == "__main__":

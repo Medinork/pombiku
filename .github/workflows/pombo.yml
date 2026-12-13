@@ -6,6 +6,15 @@ on:
     - cron: "17 12 * * *"
   workflow_dispatch: {}   # permite rodar na mao pelo botao "Run workflow"
 
+# Evita duas execucoes ao mesmo tempo (duplicaria o post e brigaria pelo historico)
+concurrency:
+  group: pombo-diario
+  cancel-in-progress: false
+
+# Necessario para o workflow salvar o historico.json no repositorio
+permissions:
+  contents: write
+
 jobs:
   postar-pombo:
     runs-on: ubuntu-latest
@@ -27,3 +36,20 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python pombo.py
+
+      - name: Salvar historico (evita repetir posts)
+        if: success()
+        run: |
+          git config user.name "CAPRI bot"
+          git config user.email "capri-bot@users.noreply.github.com"
+          git add historico.json
+          if git diff --cached --quiet; then
+            echo "Nada novo para salvar."
+          else
+            git commit -m "Historico: post de $(date -u +%F)"
+            for i in 1 2 3; do
+              git pull --rebase origin main && git push origin HEAD:main && exit 0
+              sleep 5
+            done
+            echo "Nao consegui salvar o historico." && exit 1
+          fi
