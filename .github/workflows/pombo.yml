@@ -2,8 +2,8 @@ name: Pombo Diario
 
 on:
   schedule:
-    # 12:00 UTC = 09:00 no horario de Brasilia
-    - cron: "0 12 * * *"
+    # 12:17 UTC = 09:17 no horario de Brasilia (minuto quebrado: menos fila no GitHub)
+    - cron: "17 12 * * *"
   workflow_dispatch: {}   # permite rodar na mao pelo botao "Run workflow"
 
 jobs:
