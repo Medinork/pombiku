@@ -279,6 +279,16 @@ def postar(texto, imagem):
 
 def main():
     historico = carregar_historico()
+
+    # Trava: no máximo 1 post por dia (data de Brasília). Para forçar um teste,
+    # use a opção "forcar" no botão Run workflow (define FORCAR=true).
+    hoje = datetime.now(timezone(timedelta(hours=-3))).strftime("%Y-%m-%d")
+    if os.environ.get("FORCAR", "").lower() != "true" and any(
+        h.get("data") == hoje for h in historico
+    ):
+        print(f"Já saiu um pombo hoje ({hoje}). Nada a fazer. 🕊️")
+        return
+
     noticia = None if random.random() < CHANCE_INVENTAR else buscar_noticia(historico)
     dados = gerar_post(noticia, historico)
     texto = montar_mensagem(dados, noticia)

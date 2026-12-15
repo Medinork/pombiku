@@ -1,10 +1,14 @@
 name: Pombo Diario
 
+# O horario diario (09:17 de Brasilia) e disparado de fora, pelo cron-job.org,
+# que chama a API do GitHub (workflow_dispatch). Nao ha mais "schedule" aqui.
 on:
-  schedule:
-    # 12:17 UTC = 09:17 no horario de Brasilia (minuto quebrado: menos fila no GitHub)
-    - cron: "17 12 * * *"
-  workflow_dispatch: {}   # permite rodar na mao pelo botao "Run workflow"
+  workflow_dispatch:
+    inputs:
+      forcar:
+        description: "Forcar um novo post mesmo que ja tenha saido um hoje (use so para testes)"
+        type: boolean
+        default: false
 
 # Evita duas execucoes ao mesmo tempo (duplicaria o post e brigaria pelo historico)
 concurrency:
@@ -35,6 +39,7 @@ jobs:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          FORCAR: ${{ inputs.forcar }}
         run: python pombo.py
 
       - name: Salvar historico (evita repetir posts)
