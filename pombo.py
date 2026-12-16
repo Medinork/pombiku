@@ -58,7 +58,7 @@ LIMITES = {"nivel": 40, "sabia": 230, "detalhe": 480, "extra": 260, "conclusao":
 
 # Histórico de tudo que já foi postado (o workflow salva este arquivo no repositório).
 HISTORICO_ARQ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "historico.json")
-SIMILARIDADE_MAX = 0.6  # manchetes parecidas demais com uma já postada são puladas
+SIMILARIDADE_MAX = 0.5  # manchetes parecidas demais com uma já postada são puladas
 
 
 def carregar_historico():
@@ -84,7 +84,8 @@ def _palavras(titulo):
     titulo = re.sub(r"\s[-–|]\s[^-–|]+$", "", titulo)  # tira ' - Veículo' do final
     titulo = unicodedata.normalize("NFKD", titulo.lower())
     titulo = "".join(c for c in titulo if not unicodedata.combining(c))
-    return {p for p in re.findall(r"[a-z0-9]+", titulo) if len(p) > 2}
+    # tira o 's' final (chip/chips, pombo/pombos) para casar singular e plural
+    return {p.rstrip("s") for p in re.findall(r"[a-z0-9]+", titulo) if len(p) > 2}
 
 
 def ja_postada(titulo, link, historico):
@@ -98,6 +99,59 @@ def ja_postada(titulo, link, historico):
             if len(novas & antigas) / len(novas | antigas) >= SIMILARIDADE_MAX:
                 return True
     return False
+
+
+def filtrar_fatos_novos(candidatas, historico):
+    """Pede ao Groq quais candidatas contam um FATO diferente de tudo que já foi postado.
+
+    Comparar palavras não basta: jornais diferentes contam o mesmo fato com
+    manchetes bem diferentes. Se a IA falhar, levanta erro (quem chama NÃO deve
+    arriscar repetir: melhor inventar uma novidade do que reciclar uma notícia).
+    """
+    postados = [h["titulo"] for h in historico if h.get("titulo")][-100:]
+    if not postados or not candidatas:
+        return candidatas
+
+    sistema = (
+        "Você evita notícias repetidas num canal de pombos. Duas manchetes são "
+        "REPETIDAS quando contam o mesmo fato ou acontecimento, mesmo com "
+        "palavras diferentes ou de jornais diferentes. Exemplo: 'Empresa russa "
+        "afirma ter criado pombos robôs guiados por chip' e 'Empresa russa "
+        "implanta chips no cérebro de pombos e transforma aves em drones' são "
+        "o MESMO fato. Na dúvida, considere repetida. Responda SOMENTE com um "
+        'JSON válido: {"novas": [números das candidatas que NÃO repetem nenhum '
+        "fato já postado]}. Se nenhuma serve, responda com a lista vazia."
+    )
+    usuario = (
+        "JÁ POSTADAS:\n"
+        + "\n".join(f"- {t}" for t in postados)
+        + "\n\nCANDIDATAS:\n"
+        + "\n".join(f"{i}: {c['titulo']}" for i, c in enumerate(candidatas))
+    )
+    r = requests.post(
+        GROQ_URL,
+        headers={"Authorization": f"Bearer {GROQ_KEY}"},
+        json={
+            "model": GROQ_MODEL,
+            "messages": [
+                {"role": "system", "content": sistema},
+                {"role": "user", "content": usuario},
+            ],
+            "reasoning_effort": "low",
+            "max_completion_tokens": 1500,
+        },
+        timeout=60,
+    )
+    r.raise_for_status()
+    conteudo = r.json()["choices"][0]["message"]["content"] or ""
+    m = re.search(r"\{.*\}", conteudo, re.S)
+    if not m:
+        raise RuntimeError("A IA não devolveu JSON ao checar repetição.")
+    novas = json.loads(m.group(0)).get("novas")
+    if not isinstance(novas, list):
+        raise RuntimeError("Resposta da checagem de repetição sem a lista 'novas'.")
+    validos = {i for i in novas if isinstance(i, int) and 0 <= i < len(candidatas)}
+    return [c for i, c in enumerate(candidatas) if i in validos]
 
 
 def buscar_noticia(historico):
@@ -118,9 +172,11 @@ def buscar_noticia(historico):
                 and not ja_postada(titulo, link, historico)
             ):
                 candidatas.append({"titulo": titulo, "link": link})
+        # Segunda barreira, por significado: descarta quem repete um fato já postado.
+        candidatas = filtrar_fatos_novos(candidatas, historico)
         return random.choice(candidatas) if candidatas else None
     except Exception as e:  # noqa: BLE001
-        print(f"Aviso: não consegui buscar notícias ({e}). Vou inventar uma.")
+        print(f"Aviso: não consegui buscar/checar notícias ({e}). Vou inventar uma.")
         return None
 
 
